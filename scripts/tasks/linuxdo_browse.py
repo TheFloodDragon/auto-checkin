@@ -1016,6 +1016,18 @@ async def _forum_identity_matches(page: Any, expected: str) -> bool | None:
     return result if isinstance(result, bool) else None
 
 
+def _rotation_skip_reason(probe: dict[str, Any], shared_username: str, identity_matches: bool | None) -> str:
+    """说明这次为什么没把论坛会话写回共享态（不输出任何用户名取值）。"""
+    if probe.get("reason") != "authenticated" or probe.get("source") == "dom":
+        return "本次论坛会话未获服务端确认"
+    if not str(shared_username or "").strip():
+        return "共享态没有记录论坛用户名，无法确认身份（请重新捕获或补上 username）"
+    if identity_matches is False:
+        return "当前论坛会话的用户名与共享态记录的不一致，不覆盖共享态"
+    if identity_matches is None:
+        return "未能确认当前论坛会话的用户名"
+    return "本次没有可写回的轮换"
+
 async def _restore_login(ctx: Any, method: str) -> LoginState:
     provider = str(ctx.args.get("provider") or ctx.account.login.provider or "linuxdo").strip().lower()
     if provider != "linuxdo" or ctx.base_url.rstrip("/") != LINUXDO_URL:
@@ -1140,6 +1152,12 @@ async def _restore_login(ctx: Any, method: str) -> LoginState:
                                     )
                         except Exception:
                             updates = ()
+                    elif shared_source is not None and state_source != "shared_snapshot":
+                        # 静默不写回会让「共享态为什么还是失效」无从查起，必须说明判定依据。
+                        ctx.log(
+                            "未写回 linuxdo 共享登录态："
+                            + _rotation_skip_reason(probe, shared_username, identity_matches)
+                        )
                     return LoginState(
                         method=method,
                         verified=True,
