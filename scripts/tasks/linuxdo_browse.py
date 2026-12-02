@@ -954,6 +954,68 @@ def _track_lineage(lease: Any, account_name: str, state_text: str) -> None:
         pass
 
 
+def _shared_rotation_allowed(
+    probe: dict[str, Any], *, state_source: str, identity_matches: bool | None,
+) -> bool:
+    """这次验证通过的论坛会话能否写回 ``linuxdo:<账号>`` 共享态。
+
+    linux.do 的 ``_t`` 会随使用滚动轮换，而共享态只在「用它登录的站点」那一侧更新；
+    一旦某个账号快照一直在轮换、共享态却停在旧值，共享态就会静默失效，下游站点的
+    OAuth 全部连带失败（实测 AgentRouter/AnyRouter/llm.pm 同时挂）。
+
+    能不能把账号快照的轮换写回共享态，取决于它是不是同一个论坛身份：
+    - 直接用共享态登录（shared_snapshot）：本来就是同一份会话，可以写；
+    - 用账号快照或 GitHub 兜底登录：只有在页面内比对确认「当前登录用户名与共享态
+      记录的一致」才可以。未知或不一致一律不写——宁可继续等人工重新捕获，也不能把
+      别的论坛身份写成共享登录态，让下游站点绑到别人账号上。
+    """
+    if probe.get("reason") != "authenticated" or probe.get("source") == "dom":
+        return False
+    status = probe.get("status")
+    if type(status) is not int or not 200 <= status < 300:
+        return False
+    if state_source == "shared_snapshot":
+        return True
+    return identity_matches is True
+
+
+#: 只在页面内比对当前登录用户名，**不把用户名或任何资料回传 Python**：
+#: 会话探测的契约是只产出脱敏元数据，这里沿用同一条边界。
+_IDENTITY_MATCH_SCRIPT = r"""async (expected) => {
+    if (location.origin !== 'https://linux.do') return null;
+    if (typeof expected !== 'string' || !expected) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+        const r = await fetch('https://linux.do/session/current.json', {
+            credentials:'include', cache:'no-store',
+            headers:{Accept:'application/json', 'X-Requested-With':'XMLHttpRequest',
+                     'Discourse-Present':'true'},
+            signal:controller.signal
+        });
+        if (!r.ok) return null;
+        const data = await r.json().catch(() => null);
+        const user = data && data.current_user;
+        if (!user || typeof user.username !== 'string') return null;
+        return user.username.trim().toLowerCase() === expected.trim().toLowerCase();
+    } catch (_) {
+        return null;
+    } finally { clearTimeout(timer); }
+}"""
+
+
+async def _forum_identity_matches(page: Any, expected: str) -> bool | None:
+    """当前论坛会话的用户名是否就是 ``expected``；无法判定返回 None。"""
+    want = str(expected or "").strip()
+    if not want:
+        return None
+    try:
+        result = await page.evaluate(_IDENTITY_MATCH_SCRIPT, want)
+    except Exception:
+        return None
+    return result if isinstance(result, bool) else None
+
+
 async def _restore_login(ctx: Any, method: str) -> LoginState:
     provider = str(ctx.args.get("provider") or ctx.account.login.provider or "linuxdo").strip().lower()
     if provider != "linuxdo" or ctx.base_url.rstrip("/") != LINUXDO_URL:
@@ -965,11 +1027,21 @@ async def _restore_login(ctx: Any, method: str) -> LoginState:
     has_account_state = bool(state_text)
     state_source = "account_snapshot" if has_account_state else "shared_snapshot"
     shared_source = None
+    # 共享态里的论坛用户名是「另一份快照能不能写成共享态」的唯一静态依据，
+    # 与有没有账号快照无关，所以这里总是读一次。
+    shared_username = ""
+    resolver = getattr(ctx, "resolve_oauth", None)
+    resolved_text = ""
+    if callable(resolver):
+        try:
+            resolved_text, shared_source = resolver("linuxdo", account_name)
+        except Exception:
+            resolved_text, shared_source = "", None
+        resolved_text = str(resolved_text or "").strip()
+        shared_username = str(getattr(shared_source, "username", "") or "").strip()
     if not state_text:
-        resolver = getattr(ctx, "resolve_oauth", None)
         if callable(resolver):
-            state_text, shared_source = resolver("linuxdo", account_name)
-            state_text = str(state_text or "").strip()
+            state_text = resolved_text
             if shared_source is not None and state_text:
                 from browser.storage_scope import provider_storage_state
 
@@ -1041,16 +1113,18 @@ async def _restore_login(ctx: Any, method: str) -> LoginState:
                 if verified:
                     lease.mark_authenticated()
                     updates = ()
-                    # 只有直接使用同一个共享 LinuxDO 身份、且服务端确认后，才尝试
-                    # 以 provider-only 快照轮换共享 Cookie；账号级站点快照、GitHub
-                    # fallback 和本地过期复活都不能覆盖共享态。
+                    # 服务端确认登录后，把这次已验证的论坛会话轮换写回共享态：共享态本身
+                    # 会随使用滚动轮换，只在「用它登录的站点」那侧更新时才会静止失效。
+                    # 账号快照只有在用户名与共享态记录一致时才允许写回（见
+                    # _shared_rotation_allowed），否则仍走人工重新捕获。
                     probe = observed.get("session_probe") or {}
-                    confirmed_shared = (
-                        shared_source is not None and state_source == "shared_snapshot"
-                        and probe.get("reason") == "authenticated" and probe.get("source") != "dom"
-                        and type(probe.get("status")) is int and 200 <= probe["status"] < 300
-                    )
-                    if confirmed_shared:
+                    identity_matches = None
+                    if shared_source is not None and state_source != "shared_snapshot":
+                        # 只有要在「另一份快照」和共享态之间做身份判定时才多探一次。
+                        identity_matches = await _forum_identity_matches(page, shared_username)
+                    if shared_source is not None and _shared_rotation_allowed(
+                        probe, state_source=state_source, identity_matches=identity_matches,
+                    ):
                         try:
                             remaining = max(0.001, min(8.0, deadline - time.monotonic()))
                             snapshot = await asyncio.wait_for(lease.context.storage_state(), timeout=remaining)
@@ -1059,6 +1133,11 @@ async def _restore_login(ctx: Any, method: str) -> LoginState:
                             )
                             if rotated is not None:
                                 updates = (rotated,)
+                                if state_source != "shared_snapshot":
+                                    ctx.log(
+                                        f"论坛会话用户名与共享态一致（{shared_username}），"
+                                        "已把本次轮换写回 linuxdo 共享登录态"
+                                    )
                         except Exception:
                             updates = ()
                     return LoginState(

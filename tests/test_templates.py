@@ -2103,6 +2103,60 @@ def test_linuxdo_throttled_login_raises_transient_not_login_required(monkeypatch
     case.lease.export_state.assert_not_awaited()
 
 
+def test_shared_rotation_requires_matching_forum_identity_for_other_snapshots() -> None:
+    """账号快照只有在论坛用户名与共享态一致时才允许写回共享态。
+
+    linux.do 的 _t 随使用滚动轮换，共享态若长期停在旧值就会静默失效，下游站点的
+    OAuth 会一起挂（实测 AgentRouter/AnyRouter/llm.pm）。但反向也不能乱写：账号快照
+    可能属于另一个论坛身份，写进共享态就会让下游站点绑到别人账号上。
+    """
+    from scripts.tasks.linuxdo_browse import _shared_rotation_allowed
+
+    ok = {"reason": "authenticated", "status": 200}
+
+    # 直接用共享态登录：本来就是同一份会话。
+    assert _shared_rotation_allowed(ok, state_source="shared_snapshot", identity_matches=None)
+
+    # 账号快照：必须页面内确认身份一致。
+    assert _shared_rotation_allowed(ok, state_source="account_snapshot", identity_matches=True)
+    assert not _shared_rotation_allowed(ok, state_source="account_snapshot", identity_matches=False)
+    assert not _shared_rotation_allowed(ok, state_source="account_snapshot", identity_matches=None), \
+        "身份未知不能当成匹配"
+
+    # 没有服务端确认过登录、或只是 DOM 推断时，一律不写回。
+    assert not _shared_rotation_allowed(
+        {"reason": "authenticated", "status": 200, "source": "dom"},
+        state_source="shared_snapshot", identity_matches=True,
+    )
+    assert not _shared_rotation_allowed(
+        {"reason": "anonymous", "status": 404}, state_source="shared_snapshot", identity_matches=True,
+    )
+    assert not _shared_rotation_allowed(
+        {"reason": "authenticated", "status": 500}, state_source="shared_snapshot", identity_matches=True,
+    )
+
+
+def test_forum_identity_match_keeps_the_username_inside_the_page() -> None:
+    """比对在页面内完成，Python 只拿到布尔值，不接收任何用户名/资料。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from scripts.tasks.linuxdo_browse import _forum_identity_matches
+
+    page = SimpleNamespace(evaluate=AsyncMock(return_value=True))
+    assert asyncio.run(_forum_identity_matches(page, "TheFloodDragon")) is True
+    args = page.evaluate.await_args.args
+    assert "data.current_user" in args[0] and "user.username" in args[0], "必须在页面内比对"
+    assert args[1] == "TheFloodDragon"
+
+    assert asyncio.run(_forum_identity_matches(SimpleNamespace(evaluate=AsyncMock(return_value=None)), "x")) is None
+    assert asyncio.run(_forum_identity_matches(SimpleNamespace(evaluate=AsyncMock(return_value="yes")), "x")) is None
+    # 没有基线不要去问，更不要默认匹配。
+    untouched = SimpleNamespace(evaluate=AsyncMock(return_value=True))
+    assert asyncio.run(_forum_identity_matches(untouched, "")) is None
+    untouched.evaluate.assert_not_called()
+
+
 def test_linuxdo_browse_loop_retries_throttling_instead_of_dropping_progress(monkeypatch, linuxdo_run) -> None:
     """刷帖途中被限流时退避重试，不能把已读进度丢成 need_login。"""
     from unittest.mock import AsyncMock

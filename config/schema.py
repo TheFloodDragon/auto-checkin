@@ -159,6 +159,17 @@ def oauth_state_basis(
     return entry["state"], digest
 
 
+def oauth_state_username(
+    states: Mapping[str, Any], provider: str, account: str = DEFAULT_OAUTH_ACCOUNT,
+) -> str:
+    """共享态条目里记录的第三方标识（如 linux.do 用户名）。
+
+    不是凭据，但它是唯一能把「另一份快照到底是不是同一个身份」判出来的静态依据：
+    论坛会话被轮换后写回共享态之前必须先比对，否则会把别的论坛身份写成共享登录态。
+    """
+    return str(_oauth_state_entry(states, provider, account).get("username") or "").strip()
+
+
 def _read_oauth_states(path: Path) -> Mapping[str, Any]:
     """直接读取当前配置的共享态，不迁移、不解析账号凭据、不写盘。"""
     try:
@@ -193,6 +204,13 @@ class OAuthStateReader:
     ) -> tuple[str, str]:
         states = _read_oauth_states(self.path) if current and self.path is not None else self.states
         return oauth_state_basis(states, provider, account)
+
+    def username(self, provider: str, account: str = DEFAULT_OAUTH_ACCOUNT) -> str:
+        """该共享态条目记录的第三方标识；缺失返回空串（调用方必须按「未知」处理）。"""
+        try:
+            return oauth_state_username(self.states, provider, account)
+        except Exception:
+            return ""
 
 
 def parse_document(raw: Any, *, path: Path | None = None) -> Document:

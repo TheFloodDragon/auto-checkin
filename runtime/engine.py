@@ -1135,6 +1135,17 @@ def _oauth_config_basis(reader: Any, provider: str, account: str, *, current: bo
     return configured, _oauth_hash(configured)
 
 
+def _oauth_username(reader: Any, provider: str, account: str) -> str:
+    """配置里记录的第三方标识；读不到返回空串（空串表示未知，不得当成匹配）。"""
+    getter = getattr(reader, "username", None)
+    if not callable(getter):
+        return ""
+    try:
+        return str(getter(provider, account) or "").strip()
+    except Exception:
+        return ""
+
+
 class _SharedOAuthResolver:
     """一次运行内缓存原配置快照；可选 basis() 才重新读取外部配置。"""
 
@@ -1148,7 +1159,9 @@ class _SharedOAuthResolver:
         if key not in self.cache:
             self.cache[key] = _oauth_config_basis(self.reader, *key)
         configured, basis = self.cache[key]
-        resolved = self.overlay.resolve_oauth_state(key[0], key[1], configured, config_hash=basis)
+        resolved = self.overlay.resolve_oauth_state(
+            key[0], key[1], configured, config_hash=basis, username=_oauth_username(self.reader, *key),
+        )
         if isinstance(self.reader, OAuthStateReader) and self.reader.path is not None:
             try:
                 unchanged = self.reader.basis(*key, current=True) == (configured, basis)

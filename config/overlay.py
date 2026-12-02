@@ -173,6 +173,9 @@ class OAuthStateResolution:
     config_hash: str = field(repr=False)
     revision: str = field(repr=False)
     from_overlay: bool = False
+    #: 配置里记录的第三方标识（如 linux.do 用户名）：不是凭据，只用来判断
+    #: 「另一份快照是不是同一个身份」；缺失表示未知，调用方不得据此放行写回。
+    username: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +358,7 @@ class Overlay:
         *,
         config_hash: str = "",
         now_iso: str = "",
+        username: str = "",
     ) -> OAuthStateResolution:
         """每次重新读盘；配置清空后绝不复活缓存，摘要优先于文件修改时间。"""
         provider = str(provider or "").strip().lower()
@@ -390,6 +394,7 @@ class Overlay:
             config_hash=basis,
             revision=revision,
             from_overlay=adopted,
+            username=str(username or "").strip(),
         )
 
     def record_oauth_state(
