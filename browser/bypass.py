@@ -600,7 +600,7 @@ async def launch_camoufox(
         try:
             from .geoip_cache import ensure_geoip_database
 
-            ensure_geoip_database()
+            ensure_geoip_database(log=log)
         except Exception:
             pass
 

@@ -58,6 +58,90 @@ def test_cookie_header_to_playwright_normalizes_duplicate_names() -> None:
     ]
 
 
+def test_geoip_download_survives_github_api_rate_limit(tmp_path, monkeypatch) -> None:
+    """releases API 被 rate limit 时仍要能拿到 GeoIP 数据库。
+
+    CI 共享出口实测 `403 Client Error: rate limit exceeded for
+    api.github.com/repos/P3TERX/GeoLite.mmdb/releases`，整批 Camoufox 站点的报错
+    却是「Camoufox 启动失败」，看起来像浏览器或网络问题。直链不经过 API，
+    必须优先生效，并且 API 失败不能把直链的成功结果吞掉。
+    """
+    from browser import geoip_cache
+
+    target = tmp_path / "GeoLite2-City.mmdb"
+    monkeypatch.setattr(geoip_cache, "_mmdb_path", lambda: target)
+    monkeypatch.setattr(
+        geoip_cache, "_database_is_valid",
+        lambda path: path.is_file() and path.read_bytes() == b"valid-mmdb-bytes",
+    )
+    requested: list[str] = []
+
+    def fake_webdl(url, *, desc="", buffer=None):
+        requested.append(url)
+        if "api.github.com" in url:
+            raise RuntimeError("403 Client Error: rate limit exceeded")
+        buffer.write(b"valid-mmdb-bytes")
+
+    def rate_limited_asset():
+        raise RuntimeError("403 Client Error: rate limit exceeded")
+
+    monkeypatch.setitem(
+        __import__("sys").modules, "camoufox.locale",
+        SimpleNamespace(
+            MMDB_REPO="P3TERX/GeoLite.mmdb",
+            MaxMindDownloader=lambda _repo: SimpleNamespace(get_asset=rate_limited_asset),
+            geoip_allowed=lambda: None,
+        ),
+    )
+    monkeypatch.setitem(
+        __import__("sys").modules, "camoufox.pkgman", SimpleNamespace(webdl=fake_webdl),
+    )
+
+    assert geoip_cache.ensure_geoip_database() == "downloaded"
+    assert target.read_bytes() == b"valid-mmdb-bytes"
+    assert requested == [
+        "https://github.com/P3TERX/GeoLite.mmdb/releases/latest/download/GeoLite2-City.mmdb"
+    ]
+
+
+def test_geoip_download_falls_back_to_api_asset_when_direct_url_is_unusable(
+    tmp_path, monkeypatch
+) -> None:
+    """直链不可用时仍要退回 API 资产地址，别把可用的老路径一并废掉。"""
+    from browser import geoip_cache
+
+    target = tmp_path / "GeoLite2-City.mmdb"
+    monkeypatch.setattr(geoip_cache, "_mmdb_path", lambda: target)
+    monkeypatch.setattr(
+        geoip_cache, "_database_is_valid",
+        lambda path: path.is_file() and path.read_bytes() == b"valid-mmdb-bytes",
+    )
+    requested: list[str] = []
+
+    def fake_webdl(url, *, desc="", buffer=None):
+        requested.append(url)
+        if "/releases/latest/download/" in url:
+            raise RuntimeError("404")
+        buffer.write(b"valid-mmdb-bytes")
+
+    monkeypatch.setitem(
+        __import__("sys").modules, "camoufox.locale",
+        SimpleNamespace(
+            MMDB_REPO="P3TERX/GeoLite.mmdb",
+            MaxMindDownloader=lambda _repo: SimpleNamespace(
+                get_asset=lambda: "https://example.invalid/GeoLite2-City.mmdb"
+            ),
+            geoip_allowed=lambda: None,
+        ),
+    )
+    monkeypatch.setitem(
+        __import__("sys").modules, "camoufox.pkgman", SimpleNamespace(webdl=fake_webdl),
+    )
+
+    assert geoip_cache.ensure_geoip_database() == "downloaded"
+    assert requested[-1] == "https://example.invalid/GeoLite2-City.mmdb"
+
+
 def test_geoip_database_is_repaired_and_written_atomically(tmp_path, monkeypatch) -> None:
     """并发启动读到半成品 mmdb 会让浏览器启动失败，必须锁 + 原子替换。
 

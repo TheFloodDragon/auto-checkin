@@ -108,7 +108,25 @@ class _FileLock:
             pass
 
 
-def ensure_geoip_database(*, timeout: float = 300.0) -> str:
+def _direct_asset_url(target: Path) -> str:
+    """GitHub release 直链；拿不到仓库名时返回空串。
+
+    刻意绕开 api.github.com：CI 的共享出口调用 releases API 会被
+    ``403 Client Error: rate limit exceeded``，同一批任务里就表现为「Camoufox 启动失败」，
+    而 ``releases/latest/download/<asset>`` 只需一次重定向就能拿到同一个资产。
+    """
+    try:
+        from camoufox.locale import MMDB_REPO
+    except Exception:
+        return ""
+    repo = str(MMDB_REPO or "").strip().strip("/")
+    name = Path(target).name
+    if not repo or not name:
+        return ""
+    return f"https://github.com/{repo}/releases/latest/download/{name}"
+
+
+def ensure_geoip_database(*, timeout: float = 300.0, log=None) -> str:
     """确保 GeoIP 数据库存在且完整。返回状态字符串，绝不抛异常。
 
     - ``"ready"``      ：已有完整数据库，未做改动；
@@ -153,25 +171,43 @@ def ensure_geoip_database(*, timeout: float = 300.0) -> str:
             from camoufox.pkgman import webdl
 
             geoip_allowed()
-            asset_url = MaxMindDownloader(MMDB_REPO).get_asset()
-            # 下载到同目录临时文件后原子改名：其它进程要么看不到文件，
-            # 要么看到的就是完整文件，绝不会读到写入中的半成品。
-            handle, temp_name = tempfile.mkstemp(
-                dir=str(target.parent), prefix=f"{target.name}.", suffix=".part"
-            )
-            temp_path = Path(temp_name)
+            # 直链优先：releases API 在 CI 共享出口上会被 403 rate limit，直链不受影响。
+            # 两个地址都试过才算失败，别把「API 限流」误报成「GeoIP 不可用」。
+            candidates: list[str] = []
+            direct = _direct_asset_url(target)
+            if direct:
+                candidates.append(direct)
             try:
-                with os.fdopen(handle, "wb") as buffer:
-                    webdl(asset_url, desc="Downloading GeoIP database", buffer=buffer)
-                if not _database_is_valid(temp_path):
-                    return "failed"
-                os.replace(str(temp_path), str(target))
-            finally:
-                temp_path.unlink(missing_ok=True)
-        except Exception:
+                candidates.append(str(MaxMindDownloader(MMDB_REPO).get_asset()))
+            except Exception:
+                pass
+            last_error = ""
+            for asset_url in dict.fromkeys(candidates):
+                # 每次尝试都用独立临时文件：失败的分片绝不能拼进下一次下载。
+                handle, temp_name = tempfile.mkstemp(
+                    dir=str(target.parent), prefix=f"{target.name}.", suffix=".part"
+                )
+                temp_path = Path(temp_name)
+                try:
+                    with os.fdopen(handle, "wb") as buffer:
+                        webdl(asset_url, desc="Downloading GeoIP database", buffer=buffer)
+                    if not _database_is_valid(temp_path):
+                        last_error = f"下载结果不是有效的 GeoIP 数据库：{asset_url}"
+                        continue
+                    # 原子改名：其它进程要么看不到文件，要么看到的就是完整文件。
+                    os.replace(str(temp_path), str(target))
+                    return "repaired" if repairing else "downloaded"
+                except Exception as exc:
+                    last_error = f"{type(exc).__name__}: {exc}"
+                finally:
+                    temp_path.unlink(missing_ok=True)
+            if callable(log) and last_error:
+                log(f"GeoIP 数据库下载失败（已尝试 {len(candidates)} 个地址）：{last_error}")
             return "failed"
-
-        return "repaired" if repairing else "downloaded"
+        except Exception as exc:
+            if callable(log):
+                log(f"GeoIP 数据库准备失败：{type(exc).__name__}: {exc}")
+            return "failed"
 
 
 __all__ = ["ensure_geoip_database"]
