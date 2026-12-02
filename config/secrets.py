@@ -96,7 +96,13 @@ def build_secret_payload(
                 ).state
         if not state:
             continue
-        exported.setdefault(provider, {"accounts": {}})["accounts"][account] = {"state": state}
+        # username 不是凭据，但 CI 里要用它判断「另一份浏览器快照是不是同一个身份」
+        # 才敢把论坛会话轮换写回共享态；丢掉它就只能退化成人工重新捕获。
+        entry: dict[str, Any] = {"state": state}
+        username = oauth_reader.username(provider, account)
+        if username:
+            entry["username"] = username
+        exported.setdefault(provider, {"accounts": {}})["accounts"][account] = entry
 
     payload: dict[str, Any] = {"version": CONFIG_VERSION, "accounts": accounts}
     if exported:

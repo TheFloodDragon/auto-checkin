@@ -542,11 +542,17 @@ def test_secret_export_oauth_overlay_uses_metadata_and_policy_without_writes(tmp
     assert overlay.record_oauth_state(resolution, "CACHED_STATE", now_iso=utc_now().isoformat())
 
     plain = secrets.build_secret_payload(document)
-    assert plain["oauth_states"]["github"]["accounts"]["work"] == {"state": "CONFIG_STATE"}
+    # username 一并导出：CI 要靠它判断另一份浏览器快照是不是同一个身份，才敢把论坛
+    # 会话轮换写回共享态；它不是凭据，也不是可选的展示字段。
+    assert plain["oauth_states"]["github"]["accounts"]["work"] == {
+        "state": "CONFIG_STATE", "username": "alice",
+    }
     before_config = config.read_bytes(), config.stat().st_mtime_ns
     before_cache = cache.read_bytes(), cache.stat().st_mtime_ns
     included = secrets.build_secret_payload(document, overlay=Overlay(cache, accounts_path=config).load())
-    assert included["oauth_states"]["github"]["accounts"]["work"] == {"state": "CACHED_STATE"}
+    assert included["oauth_states"]["github"]["accounts"]["work"] == {
+        "state": "CACHED_STATE", "username": "alice",
+    }
     assert (config.read_bytes(), config.stat().st_mtime_ns) == before_config
     assert (cache.read_bytes(), cache.stat().st_mtime_ns) == before_cache
 
