@@ -984,15 +984,14 @@ def _with_loaded_session(link: dict[str, Any], loaded: Any) -> dict[str, Any]:
     """把「装载前是否带着认证 Cookie」补进 OAuth 结果，供失败提示区分两种成因。"""
     if not isinstance(link, dict) or not isinstance(loaded, bool):
         return link
-    if "provider_session_present" in link:
-        return link
     # 只补在「停在提供商登录页」这一种结论上；其他阶段与装载无关，不参与归因。
     if str(link.get("human_reason") or "") not in {"login", "verification"}:
         return link
     patched = dict(link)
-    patched["provider_session_present"] = loaded
+    # 导航后的观察由 oauth 流程自己写；这里只补「导航前」那一次，两者一起才能说明
+    # 是装载失败（前后都没有）还是服务端拒绝（装进去了、之后被删掉）。
+    patched.setdefault("provider_session_present", loaded)
     if loaded:
-        # 装载前确认带着认证 Cookie，之后页面却成了登录页：说明是服务端拒绝了它。
         patched["provider_session_loaded"] = True
     return patched
 

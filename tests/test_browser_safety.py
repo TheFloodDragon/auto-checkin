@@ -3245,6 +3245,15 @@ def test_oauth_error_distinguishes_loaded_session_rejected_by_provider() -> None
     ))
     assert "未成功加载" in missing.message
 
+    # oauth 流程自己写过导航后的观察（此时 Cookie 已被服务端删掉）：不能因为这个键
+    # 已存在就放弃补「装载前有 Cookie」这一半证据。
+    observed = _oauth_error("linuxdo", "default", _with_loaded_session(
+        {"landed_back": False, "need_human": True, "human_reason": "login",
+         "provider_session_present": False}, True,
+    ))
+    assert "未成功加载" not in observed.message
+    assert "重新捕获" in observed.message
+
     # 其他阶段（例如 callback 超时）与装载无关，不得被改写归因。
     untouched = _with_loaded_session({"landed_back": False, "timeout_stage": "callback"}, True)
     assert "provider_session_loaded" not in untouched
