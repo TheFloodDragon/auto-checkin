@@ -1077,13 +1077,21 @@ def _provider_login_message(link: dict[str, Any]) -> str:
     if link.get("human_reason") == "authorization_unavailable":
         return f"{provider} 授权确认按钮不可用或页面未提供；请在管理界面完成授权并重新捕获登录态。"
     session_present = link.get("provider_session_present")
-    if session_present is False:
-        detail = (
-            f"浏览器上下文里没有 {provider} 的认证 Cookie（共享登录态未成功加载或已被清空）"
-        )
-    elif session_present is True:
+    if session_present is True:
         detail = (
             f"{provider} 认证 Cookie 已装载但被 {provider} 拒绝（会话已过期或被吊销）"
+        )
+    elif session_present is False and link.get("provider_session_loaded"):
+        # 装载前确认过 Cookie 在上下文里，页面之后才变成登录页：是服务端把会话判成匿名
+        # （linux.do 会顺带删掉失效的 _t），不是登录态没装进浏览器。这两种成因的处置
+        # 完全不同——前者只能重新捕获，后者要查装载链路。
+        detail = (
+            f"{provider} 认证 Cookie 已装载，但被 {provider} 判定为未登录"
+            "（会话已在服务端失效，页面同时清掉了认证 Cookie）"
+        )
+    elif session_present is False:
+        detail = (
+            f"浏览器上下文里没有 {provider} 的认证 Cookie（共享登录态未成功加载或已被清空）"
         )
     else:
         detail = f"浏览器停在 {provider} 登录页"

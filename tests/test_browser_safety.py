@@ -3135,6 +3135,37 @@ def test_oauth_error_maps_provider_login_page_to_need_login_not_verification() -
     assert "过期" in error.message or "吊销" in error.message
 
 
+def test_oauth_error_distinguishes_loaded_session_rejected_by_provider() -> None:
+    """共享态装载过、但被提供商判成匿名，不能说成「没装进浏览器」。
+
+    实测 linux.do：失效的 _t 会在登录页响应里被服务端删掉，事后 `context.cookies()`
+    只能看到「没有」。旧提示据此指向装载链路，而真正该做的是重新捕获。
+    重登在导航前记下 `provider_session_loaded`，据此把结论改成服务端判定失效。
+    """
+    from login.oauth import _oauth_error, _with_loaded_session
+
+    link = _with_loaded_session(
+        {"landed_back": False, "need_human": True, "human_reason": "login"}, True,
+    )
+
+    assert link["provider_session_present"] is True
+    assert link["provider_session_loaded"] is True
+    error = _oauth_error("linuxdo", "default", link)
+    assert error.reason == "need_login"
+    assert "重新捕获" in error.message
+    assert "未成功加载" not in error.message
+
+    # 装载前确实没有 Cookie 时才保留原来的「装载失败」提示。
+    missing = _oauth_error("linuxdo", "default", _with_loaded_session(
+        {"landed_back": False, "need_human": True, "human_reason": "login"}, False,
+    ))
+    assert "未成功加载" in missing.message
+
+    # 其他阶段（例如 callback 超时）与装载无关，不得被改写归因。
+    untouched = _with_loaded_session({"landed_back": False, "timeout_stage": "callback"}, True)
+    assert "provider_session_loaded" not in untouched
+
+
 def test_oauth_error_maps_pure_cloudflare_to_need_verification() -> None:
     """真 CF 挑战未过应提示验证阶段，不能直接推断 IP 信誉。"""
     from login.oauth import _oauth_error

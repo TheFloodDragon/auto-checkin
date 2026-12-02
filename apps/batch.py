@@ -489,7 +489,12 @@ def _keepalive(
             log=lambda message: print(f"[oauth-keepalive] {mask_secrets(message)}", flush=True),
         ))
     except Exception as exc:  # noqa: BLE001 - 保活失败绝不阻断签到
-        print(f"[oauth-keepalive] 保活未完成（{type(exc).__name__}），继续执行任务", flush=True)
+        # 只打异常类型等于丢掉唯一能解释「为什么没续上」的信息：CF 未放行、链路抖动
+        # 和登录态被服务端判定失效，处置完全不同。
+        print(
+            f"[oauth-keepalive] 保活未完成（{type(exc).__name__}：{mask_secrets(str(exc))}），继续执行任务",
+            flush=True,
+        )
         return
     expired = [f"{item.provider}:{item.account}" for item in results if item.status == "expired"]
     if expired:

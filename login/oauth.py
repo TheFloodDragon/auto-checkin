@@ -266,6 +266,10 @@ class OAuthLogin:
                     sniffer = _AuthResponseSniffer(getattr(lease, "context", None), ctx.base_url)
                     try:
                         page = await lease.new_page()
+                        # 导航前先记一次提供商 Cookie 是否真的进了这个上下文：linux.do 会在
+                        # 失效会话的登录页响应里删掉 _t，事后读 Cookie 只能看到「没有」，
+                        # 于是把「服务端判定失效」误报成「登录态没装进浏览器」，让人去查装载链路。
+                        shared_loaded = await _provider_cookie_loaded(page, provider)
                         stage = "site_navigation"
                         # 只等导航「提交」而非 domcontentloaded：AgentRouter 这类站点在
                         # Cloudflare / 阿里云 WAF 后常常长时间不触发 domcontentloaded，死等它
@@ -324,7 +328,7 @@ class OAuthLogin:
                             link = await lease.oauth(provider, page=page, require_fresh=True, deadline=oauth_deadline)
                         if not link.get("landed_back") or not link.get("fresh_authorization"):
                             await capture_failure(lease, page)
-                            raise _oauth_error(provider, account, link)
+                            raise _oauth_error(provider, account, _with_loaded_session(link, shared_loaded))
                         stage = "server_confirmation"
                         handoff = getattr(lease, "_oauth_handoff", None)
                         confirmation = _confirmation(await _confirm_after_relogin(
@@ -961,12 +965,44 @@ async def _confirm_after_relogin(
         await asyncio.sleep(min(1.0, remaining))
 
 
+async def _provider_cookie_loaded(page: Any, provider: str) -> bool | None:
+    """导航前看一眼提供商认证 Cookie 是否已在这个浏览器上下文里；读不到返回 None。
+
+    只在重登开始前调用一次：linux.do 那种「失效 _t 会在登录页响应里被删掉」的二段式
+    行为，事后读 Cookie 得到的是「没有」，无法区分装载失败和服务端拒绝。
+    """
+    try:
+        from browser.oauth_flow import provider_session_present
+        from browser import oauth_providers
+
+        return await provider_session_present(page, oauth_providers.get_oauth_provider(provider))
+    except Exception:
+        return None
+
+
+def _with_loaded_session(link: dict[str, Any], loaded: Any) -> dict[str, Any]:
+    """把「装载前是否带着认证 Cookie」补进 OAuth 结果，供失败提示区分两种成因。"""
+    if not isinstance(link, dict) or not isinstance(loaded, bool):
+        return link
+    if "provider_session_present" in link:
+        return link
+    # 只补在「停在提供商登录页」这一种结论上；其他阶段与装载无关，不参与归因。
+    if str(link.get("human_reason") or "") not in {"login", "verification"}:
+        return link
+    patched = dict(link)
+    patched["provider_session_present"] = loaded
+    if loaded:
+        # 装载前确认带着认证 Cookie，之后页面却成了登录页：说明是服务端拒绝了它。
+        patched["provider_session_loaded"] = True
+    return patched
+
+
 def _oauth_error(provider: str, account: str, link: dict[str, Any]) -> TaskError:
     """按实际失败阶段归因；不从「遇到 CF」推断出口 IP 信誉或暴露授权 URL。"""
     flags = (
         "landed_back", "fresh_authorization", "need_human", "cloudflare", "waf_blocked", "waf_challenge",
-        "provider_session_present", "client_id_missing", "driver_crashed", "clicked",
-        "intermediate_clicked", "popup", "callback_observed",
+        "provider_session_present", "provider_session_loaded", "client_id_missing", "driver_crashed",
+        "clicked", "intermediate_clicked", "popup", "callback_observed",
     )
     safe = {key: link[key] for key in flags if isinstance(link.get(key), (bool, type(None))) and key in link}
     safe["provider"] = provider
