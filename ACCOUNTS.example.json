@@ -21,6 +21,19 @@
     },
 
     {
+      "id": "example-tarkcloud",
+      "name": "示例 TArk 元舟",
+      "base_url": "https://tarkcloud.com",
+      "template": "tarkcloud",
+      "enabled": false,
+      "_说明": "在 login.args.username 填写 TarkCloud 开放密码登录的手机号或邮箱，填好密码后启用账号。",
+      "login": { "method": "password", "args": { "username": "", "password": "" } },
+      "tasks": [
+        { "id": "daily", "method": "http_api", "title": "每日签到" }
+      ]
+    },
+
+    {
       "id": "example-sub2api",
       "name": "示例 Sub2API 站",
       "base_url": "https://sub.example.com",

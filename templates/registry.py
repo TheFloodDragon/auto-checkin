@@ -425,10 +425,11 @@ REGISTRY = TemplateRegistry()
 
 
 def _bootstrap() -> None:
-    from .builtin import newapi, sub2api
+    from .builtin import newapi, sub2api, tarkcloud
 
     REGISTRY.register_builtin(newapi)
     REGISTRY.register_builtin(sub2api)
+    REGISTRY.register_builtin(tarkcloud)
 
 
 _bootstrap()
