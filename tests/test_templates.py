@@ -2103,6 +2103,36 @@ def test_linuxdo_throttled_login_raises_transient_not_login_required(monkeypatch
     case.lease.export_state.assert_not_awaited()
 
 
+def test_shared_write_back_keeps_provider_cookies_the_browser_never_saw() -> None:
+    """写回共享态时不能把 connect.linux.do 的 SSO 会话抹掉。
+
+    刷帖浏览器只访问 linux.do，`connect.linux.do` 的 `auth.session-token` 不在上下文里。
+    整份替换会丢掉它，依赖双层 SSO 的站点（实测 Fengwind）随即落到 linux.do 登录页。
+    """
+    from browser.state import encode_state
+    from scripts.tasks.linuxdo_browse import _merge_provider_cookies
+
+    previous = encode_state({"cookies": [
+        {"name": "_t", "value": "old", "domain": "linux.do", "path": "/"},
+        {"name": "auth.session-token", "value": "sso", "domain": "connect.linux.do", "path": "/"},
+        {"name": "_ga", "value": "x", "domain": ".example.invalid", "path": "/"},
+    ], "origins": []})
+    snapshot = {
+        "cookies": [{"name": "_t", "value": "new", "domain": "linux.do", "path": "/"}],
+        "origins": [],
+    }
+
+    merged = _merge_provider_cookies(previous, snapshot)
+    by_name = {cookie["name"]: cookie["value"] for cookie in merged["cookies"]}
+    assert by_name["_t"] == "new", "新风控值必须优先"
+    assert by_name["auth.session-token"] == "sso", "SSO 会话必须保留"
+    assert "_ga" not in by_name, "非提供商域的 Cookie 不得从旧态带回来"
+
+    # 旧态缺失或损坏时退回原快照，绝不因为合并失败而丢掉本次轮换。
+    assert _merge_provider_cookies("", snapshot) == snapshot
+    assert _merge_provider_cookies("not-a-state", snapshot) == snapshot
+
+
 def test_shared_rotation_requires_matching_forum_identity_for_other_snapshots() -> None:
     """账号快照只有在论坛用户名与共享态一致时才允许写回共享态。
 

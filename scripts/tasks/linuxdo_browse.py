@@ -941,6 +941,38 @@ def _fresher_state(ctx: Any, account_name: str, account_state: str) -> tuple[str
     return "", None, ""
 
 
+def _merge_provider_cookies(previous_text: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """把旧共享态里本次浏览器没碰到的提供商 Cookie 并进新快照。
+
+    linux.do 的 ``_t`` 与会话随刷帖轮换，但 ``connect.linux.do`` 的 SSO 会话只有真正走
+    OAuth 时才会出现在浏览器里。若写回时整份替换，这份 SSO 会话就被抹掉，依赖它的
+    双层 SSO 站点（实测 Fengwind）会在下一次登录时直接落到 linux.do 的登录页。
+
+    只并回提供商域、且新快照里完全没有同 (name, domain, path) 的条目；新风控值优先。
+    """
+    provider = "linuxdo"
+    try:
+        from browser import storage_scope
+
+        previous = decode_state(previous_text) if previous_text.strip() else {}
+        merged = dict(snapshot)
+        cookies = list(snapshot.get("cookies") or [])
+        seen = {
+            (str(c.get("name") or ""), str(c.get("domain") or ""), str(c.get("path") or "/"))
+            for c in cookies if isinstance(c, dict)
+        }
+        for cookie in storage_scope.provider_storage_state(previous, provider).get("cookies") or []:
+            key = (str(cookie.get("name") or ""), str(cookie.get("domain") or ""), str(cookie.get("path") or "/"))
+            if key in seen:
+                continue
+            cookies.append(cookie)
+            seen.add(key)
+        merged["cookies"] = cookies
+        return merged
+    except Exception:
+        return snapshot
+
+
 def _track_lineage(lease: Any, account_name: str, state_text: str) -> None:
     """登记本上下文的论坛会话属于共享态 linuxdo:<账号>，收尾时同步其轮换。"""
     track = getattr(lease, "track_shared", None)
@@ -1140,6 +1172,12 @@ async def _restore_login(ctx: Any, method: str) -> LoginState:
                         try:
                             remaining = max(0.001, min(8.0, deadline - time.monotonic()))
                             snapshot = await asyncio.wait_for(lease.context.storage_state(), timeout=remaining)
+                            # 浏览器只访问过 linux.do，connect.linux.do 的 SSO 会话不在这个上下文里。
+                            # 整份替换会把它抹掉，依赖双层 SSO 的站点（Fengwind）随后就登不进去，
+                            # 所以把旧共享态里本次没观测到的提供商 Cookie 并回去。
+                            snapshot = _merge_provider_cookies(
+                                str(getattr(shared_source, "state", "") or ""), snapshot,
+                            )
                             rotated = oauth_state_update(
                                 shared_source, snapshot, "linuxdo", base_url="", same_identity=True,
                             )
