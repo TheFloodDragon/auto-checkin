@@ -730,11 +730,17 @@ def test_browser_default_and_explicit_camoufox_are_unchanged(camoufox_launch_cas
     monkeypatch.setenv("CHECKIN_BROWSER_PATH", "ignored-edge-path.exe")
     result = asyncio.run(case.module.launch_camoufox(geoip=False))
     assert result == (case.browser, case.context)
-    assert case.attempts[0][0] == {
+    options = dict(case.attempts[0][0])
+    screen = options.pop("screen", None)
+    assert options == {
         "headless": True, "humanize": False, "geoip": False, "locale": "en-US",
         "timeout": 30000, "os": "macos", "config": {"forceScopeAccess": True}, "addons": [],
         "disable_coop": True, "block_webrtc": True,
     }
+    assert screen is not None
+    assert (screen.min_width, screen.min_height, screen.max_width, screen.max_height) == (
+        1280, 800, 1920, 1200,
+    )
     case.context.add_init_script.assert_awaited_once()
 
 

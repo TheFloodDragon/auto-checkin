@@ -640,6 +640,18 @@ async def launch_camoufox(
         # Camoufox 内部对 proxy 做 **proxy，必须是 dict（server/username/password）
         launch_options["proxy"] = proxy_dict
 
+    # BrowserForge 的屏幕采样可能抽到 960x540 这类罕见尺寸（与 Apple M1、10 核等
+    # 其它指纹独立组合）。给 screen 一个常见笔记本/桌面屏幕的约束区间。
+    try:
+        from browserforge.fingerprints import Screen
+
+        launch_options.setdefault(
+            "screen",
+            Screen(min_width=1280, min_height=800, max_width=1920, max_height=1200),
+        )
+    except Exception:
+        pass
+
     # 合并用户自定义参数；全局拟人轨迹不允许被额外参数或 config 重新打开。
     launch_options.update(kwargs)
     launch_options["humanize"] = False
