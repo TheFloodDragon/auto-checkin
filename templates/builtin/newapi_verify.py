@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ __all__ = [
 
 CHECKIN_PATH = "/api/user/checkin"
 STATUS_PATH = "/api/status"
+LOGIN_TURNSTILE_WAIT_SECONDS = 15.0
 GO_CAPTCHA_DATA_PATH = "/api/go-captcha-data/click-shape"
 GO_CAPTCHA_CHECK_PATH = "/api/go-captcha-check-data/click-shape"
 
@@ -152,12 +154,60 @@ def submit_checkin(ctx: Any, *, turnstile: str = "", code: str = "", body: dict[
 
 
 # ── Turnstile ───────────────────────────────────────────────────────────────
+async def _turnstile_from_login_page(ctx: Any) -> Any | None:
+    """优先在站点真实登录页解它自带的 Turnstile 挂件。
+
+    2026-12 起 Cloudflare 对空白承载页注入的 Turnstile 要求交互后持续
+    click_unconfirmed；站点登录页的挂件带有真实页面上下文与完整前端脚本，
+    往往能正常签发。页面未出现挂件或求解失败时返回 None，交回注入流程。
+    """
+    browser = getattr(ctx, "browser_service", None)
+    if browser is None:
+        try:
+            browser = ctx.browser
+        except Exception:
+            return None
+    if browser is None:
+        return None
+    try:
+        async with browser.lease(reason="turnstile") as lease:
+            page = await lease.new_page(guard_origin="")
+            await lease.goto("/login", page=page, wait_until="domcontentloaded", timeout=60000)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + LOGIN_TURNSTILE_WAIT_SECONDS
+            found = False
+            while loop.time() < deadline:
+                try:
+                    frames = list(getattr(page, "frames", ()) or ())
+                except Exception:
+                    frames = []
+                if any("challenges.cloudflare.com" in str(getattr(frame, "url", "") or "") for frame in frames):
+                    found = True
+                    break
+                await asyncio.sleep(0.5)
+            if not found:
+                ctx.log("站点登录页未发现 Turnstile 挂件，改用注入求解")
+                return None
+            ctx.log("站点登录页发现 Turnstile 挂件，开始求解")
+            return await ctx.solve("turnstile", page=page, budget=60)
+    except Exception as exc:
+        ctx.log(f"站点登录页 Turnstile 求解未完成（{type(exc).__name__}）")
+        return None
+
+
 async def _turnstile_checkin(ctx: Any, options: dict[str, Any]) -> dict[str, Any] | None:
     sitekey = str(options.get("turnstile_site_key") or "").strip()
     if not (options.get("turnstile_check") and sitekey):
         ctx.log(f"Turnstile 不适用（turnstile_check={options.get('turnstile_check')}，sitekey={sitekey!r}）")
         return None
     ctx.log(f"站点启用 Turnstile（sitekey={sitekey[:20]}…），开始铸造令牌")
+    page_result = await _turnstile_from_login_page(ctx)
+    if page_result is not None and page_result.ok and page_result.value:
+        from runtime.events import emit_challenge
+        emit_challenge(page_result, source="turnstile")
+        ctx.log("站点登录页 Turnstile 已签发令牌，提交签到接口…")
+        data = submit_checkin(ctx, turnstile=page_result.value)
+        return _as_dict(data, extra={"verification_mode": "turnstile", "solver": "turnstile_page"})
     result = await ctx.solve("turnstile:inject", sitekey=sitekey)
     if result.ok and not result.value:
         from solvers.registry import SolveResult
