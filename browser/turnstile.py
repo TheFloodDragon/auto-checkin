@@ -1023,6 +1023,27 @@ async def _target_still_ready(page: Any, result: dict[str, Any]) -> bool:
     return current == result['target'] and getattr(page, '_ck_cf_checkbox_identity', None) == result.get('_identity')
 
 
+async def _human_click(page: Any, x: float, y: float, *, data: dict[str, Any]) -> None:
+    """对真实 Playwright 鼠标执行拟人按压（停顿 → 按下 → 停留 → 抬起）。
+
+    测试替身只提供 click()，仍走 click；真实 Mouse 走分步按压，让 Turnstile
+    收到有按压时长的可信点击，避免瞬时 down/up 被交互式验证直接复位。
+    """
+    mouse = page.mouse
+    if not type(mouse).__module__.startswith("playwright."):
+        await _operation(mouse.click(x, y), "click", data)
+        return
+    await _operation(mouse.move(x, y), "click_move", data)
+    pause = min(0.12, max(0.0, _remaining() - 0.02))
+    if pause > 0:
+        await _bounded(asyncio.sleep(pause), max(0.001, _remaining()))
+    await _operation(mouse.down(), "click_down", data)
+    hold = min(0.09, max(0.0, _remaining()))
+    if hold > 0:
+        await _bounded(asyncio.sleep(hold), max(0.001, _remaining()))
+    await _operation(mouse.up(), "click_up", data)
+
+
 async def click(page: Any, *, box: dict[str, Any] | None = None,
                 target: dict[str, Any] | None = None, timeout_ms: int | None = None,
                 deadline: float | None = None, diagnostics: dict[str, Any] | None = None,
@@ -1090,7 +1111,7 @@ async def click(page: Any, *, box: dict[str, Any] | None = None,
             _diagnose(data, timeout_stage="click", reason="timeout")
             return False
         _diagnose(data, click_started=True, input_generation=expected_generation)
-        await _operation(page.mouse.click(x, y), "click", data)
+        await _human_click(page, x, y, data=data)
         _diagnose(data, stage="input_dispatched", clicked=True, input_dispatched=True,
                   status="click_unconfirmed", reason="input_dispatched", timeout_stage=None)
         _log(log, "Cloudflare 真实鼠标点击已完成（仅输入发出，尚无接收反馈）")
