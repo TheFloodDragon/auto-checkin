@@ -21,6 +21,22 @@
     },
 
     {
+      "id": "example-aeon",
+      "name": "纪元 API",
+      "base_url": "https://v6-aeon.abnt.it",
+      "template": "newapi",
+      "enabled": false,
+      "_说明": "复用 New API 每日签到及 Turnstile 验证。填入本站个人访问令牌和用户 ID 后启用账号；本站凭据独立。仅执行当天签到，不补签、不付款。",
+      "login": { "method": "access_token", "args": { "user_id": "" } },
+      "credentials": { "access_token": "<本站个人访问令牌>" },
+      "network": { "referer_path": "/profile" },
+      "policy": { "allow_browser": true },
+      "tasks": [
+        { "id": "daily", "method": "http_api", "title": "每日签到", "timeout": 180 }
+      ]
+    },
+
+    {
       "id": "example-tarkcloud",
       "name": "示例 TArk 元舟",
       "base_url": "https://tarkcloud.com",
@@ -47,6 +63,22 @@
         "access_token": "<浏览器 localStorage 的 auth_token / access_token>",
         "refresh_token": "<长效刷新令牌：有它就不必为 token 过期启动浏览器>"
       }
+    },
+
+    {
+      "id": "example-chatflowsai",
+      "name": "ChatFlowsAI",
+      "base_url": "https://ai.chatflowsai.com",
+      "template": "scripts/tasks/chatflowsai.py",
+      "enabled": false,
+      "_说明": "签到页面 /custom/daily-checkin 内嵌 /checkin/，使用独立 /api/checkin 接口；登录与 AT/RT 续期复用 Sub2API。无须账密，用 LinuxDO 登录后在 F12 Console 执行 copy(localStorage.getItem('auth_token')) 和 copy(localStorage.getItem('refresh_token'))，分别填入下面的凭据后启用。仅领取本轮免费奖励，北京时间每天 12:00 重置。",
+      "flow": { "login": ["access_token", "refresh"] },
+      "credentials": { "access_token": "", "refresh_token": "" },
+      "network": { "referer_path": "/checkin/" },
+      "policy": { "allow_browser": false },
+      "tasks": [
+        { "id": "daily", "method": "http_api", "title": "每日签到" }
+      ]
     },
 
     {

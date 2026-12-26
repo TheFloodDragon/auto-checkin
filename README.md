@@ -358,6 +358,7 @@ async def run(ctx) -> Outcome:
 | `scripts/tasks/fengwind_welfare.py` | Fengwind 福利站 | LinuxDO → 主站 → 福利站双层 SSO |
 | `scripts/tasks/abrdns_welfare.py` | ABR 福利站 | 表单签到 + hCaptcha 视觉求解 |
 | `scripts/tasks/lucky_welfare.py` | Lucky 福利站 | 福利站 API 优先，浏览器签到按钮兜底；主站与福利站 Cookie 隔离 |
+| `scripts/tasks/chatflowsai.py` | ChatFlowsAI | 复用 Sub2API AT/RT 登录与续期；独立 `/api/checkin` 签到，按北京时间 12:00 重置 |
 
 ---
 
@@ -386,6 +387,8 @@ uv run python -m browser.poc_oauth run --base-url https://example.org   # 验证
 ```
 
 也可以在管理界面里点「捕获 OAuth 登录态」。
+
+**ChatFlowsAI（无账密，用 LinuxDO 登录）**：选中账号 `chatflowsai`，在「登录」页点「捕获登录态」，在弹出的浏览器里点 **Continue with Linux.do** 完成登录（确认已进入控制台而非登录页），再点界面顶部的「完成捕获」并确认纳入草稿，最后勾选启用并「保存更改」。它会把本站 `auth_token` 写入 `access_token`、`refresh_token` 写入 `refresh_token`。也可手动取：在 `https://ai.chatflowsai.com` 已登录页面按 F12 → Console，执行 `copy(localStorage.getItem('auth_token'))` 粘贴到「访问令牌」，`copy(localStorage.getItem('refresh_token'))` 粘贴到「刷新令牌」（AT 数小时过期，RT 用于自动续期，建议一起填）。本站签到走 `/api/checkin` 而非标准 `/api/v1/check-in`，请使用上述方式或填好已有占位账号，不要用 `collector.js` 自动导入成普通 `sub2api`。
 
 「共享登录态」页的列表下方同样有一个同框对照区：**配置 / 草稿** 一路显示配置里保存的登录态原值，**运行期覆写层** 一路显示 `overlay.json` 里的只读缓存。选中有覆写值的条目后可点「覆写」把缓存值写入该条共享账号的 `state`/`username`/`updated_at` 草稿；同样只改草稿，仍需 Ctrl+S 或「保存更改」才落盘。无覆写值时覆写层灰体占位、按钮不可点。列表只显示状态，绝不展示凭据内容。
 
