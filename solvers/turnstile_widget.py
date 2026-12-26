@@ -291,6 +291,51 @@ class TurnstileInjectSolver:
             page_started = time.monotonic()
             # 空白承载页没有公告；不要让公告守卫误删验证控件或占用浏览器 RPC。
             page = await _within(lambda: lease.new_page(guard_origin=""), work_deadline, stage, page_limit)
+            net_issues: list[str] = []
+            console_issues: list[str] = []
+            if callable(getattr(page, "on", None)):
+                def _request_failed(request: Any) -> None:
+                    if len(net_issues) >= 12:
+                        return
+                    try:
+                        url = urlsplit(str(getattr(request, "url", "") or ""))
+                        host = str(getattr(url, "hostname", "") or "")[:80]
+                        path = str(getattr(url, "path", "") or "")[:100]
+                        net_issues.append(f"FAIL {getattr(request, 'failure', None) or 'error'} {host}{path}")
+                    except Exception:
+                        pass
+
+                def _response_bad(response: Any) -> None:
+                    if len(net_issues) >= 12:
+                        return
+                    try:
+                        status = int(getattr(response, "status", 0) or 0)
+                        url = urlsplit(str(getattr(response, "url", "") or ""))
+                        host = str(getattr(url, "hostname", "") or "")[:80]
+                        if status >= 400 and ("cloudflare" in host.lower() or "challenge" in host.lower()):
+                            net_issues.append(f"HTTP {status} {host}{str(getattr(url, 'path', '') or '')[:100]}")
+                    except Exception:
+                        pass
+
+                def _console_bad(message: Any) -> None:
+                    if len(console_issues) >= 12:
+                        return
+                    try:
+                        level = str(getattr(message, "type", "") or "log").lower()
+                        if level not in {"error", "warning"}:
+                            return
+                        text = str(getattr(message, "text", "") or "").replace("\n", " ")[:160]
+                        if text:
+                            console_issues.append(f"{level}: {text}")
+                    except Exception:
+                        pass
+
+                try:
+                    page.on("requestfailed", _request_failed)
+                    page.on("response", _response_bad)
+                    page.on("console", _console_bad)
+                except Exception:
+                    pass
             page_seconds = time.monotonic() - page_started
             if page_seconds > PAGE_CREATE_TIMEOUT_SECONDS:
                 log(f"验证页面创建耗时 {page_seconds:.1f}s（主机繁忙），继续本轮验证")
@@ -331,6 +376,7 @@ class TurnstileInjectSolver:
                     f"ws={last_state.get('state')!r} we={str(last_state.get('error') or '')[:80]!r} "
                     f"tl={len(str(last_state.get('token') or ''))}"
                 )
+                log(f"Turnstile 网络诊断：{net_issues} 控制台诊断：{console_issues}")
                 if type(getattr(page, "mouse", None)).__module__.startswith("playwright."):
                     try:
                         frames = [
