@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import math
 import inspect
+import random
 import re
 from contextvars import ContextVar
 from collections.abc import Awaitable, Callable
@@ -1023,24 +1024,62 @@ async def _target_still_ready(page: Any, result: dict[str, Any]) -> bool:
     return current == result['target'] and getattr(page, '_ck_cf_checkbox_identity', None) == result.get('_identity')
 
 
+async def _human_pause(seconds: float) -> None:
+    delay = min(max(0.0, seconds), max(0.0, _remaining() - 0.005))
+    if delay > 0:
+        await _bounded(asyncio.sleep(delay), max(0.001, _remaining()))
+
+
+async def _human_move(page: Any, x: float, y: float, *, data: dict[str, Any]) -> None:
+    """Move to the target along a curved, time-spaced path for a real mouse.
+
+    Zero-interval straight interpolation from page.mouse.move(steps=...) is a
+    strong bot signal for interactive Turnstile.  Test doubles keep the single
+    move() call; only a real Playwright Mouse gets the sampled trajectory.
+    """
+    mouse = page.mouse
+    if not type(mouse).__module__.startswith("playwright."):
+        await _operation(mouse.move(x, y, steps=cf_move_steps(page)), "move", data)
+        return
+    rng = random.Random((int(x * 100) << 20) ^ int(y * 100) ^ 0x5F3759DF)
+    start_x = float(getattr(page, "_ck_mouse_x", 0.0))
+    start_y = float(getattr(page, "_ck_mouse_y", 0.0))
+    distance = math.hypot(x - start_x, y - start_y)
+    if distance >= 6:
+        steps = max(16, min(36, int(distance / 28) + 14))
+        nudge = max(18.0, min(120.0, distance * 0.12))
+        ctrl_x = (start_x + x) / 2 + rng.uniform(-nudge, nudge)
+        ctrl_y = (start_y + y) / 2 + rng.uniform(-nudge, nudge)
+        for index in range(1, steps + 1):
+            t = index / steps
+            ease = t * (2 - t)
+            inv = 1.0 - ease
+            px = inv * inv * start_x + 2 * inv * ease * ctrl_x + ease * ease * x
+            py = inv * inv * start_y + 2 * inv * ease * ctrl_y + ease * ease * y
+            await _operation(mouse.move(px, py), "move", data)
+            await _human_pause(rng.uniform(0.012, 0.03))
+    await _operation(mouse.move(x, y), "move", data)
+    try:
+        page._ck_mouse_x = x
+        page._ck_mouse_y = y
+    except Exception:
+        pass
+
+
 async def _human_click(page: Any, x: float, y: float, *, data: dict[str, Any]) -> None:
     """对真实 Playwright 鼠标执行拟人按压（停顿 → 按下 → 停留 → 抬起）。
 
-    测试替身只提供 click()，仍走 click；真实 Mouse 走分步按压，让 Turnstile
-    收到有按压时长的可信点击，避免瞬时 down/up 被交互式验证直接复位。
+    测试替身只提供 click()，仍走 click；真实 Mouse 走带随机按压时长的点击，
+    让 Turnstile 收到可信的交互事件，避免瞬时 down/up 被直接复位。
     """
     mouse = page.mouse
     if not type(mouse).__module__.startswith("playwright."):
         await _operation(mouse.click(x, y), "click", data)
         return
-    await _operation(mouse.move(x, y), "click_move", data)
-    pause = min(0.12, max(0.0, _remaining() - 0.02))
-    if pause > 0:
-        await _bounded(asyncio.sleep(pause), max(0.001, _remaining()))
+    rng = random.Random((int(x * 100) << 20) ^ int(y * 100) ^ 0x13579BDF)
+    await _human_pause(rng.uniform(0.12, 0.24))
     await _operation(mouse.down(), "click_down", data)
-    hold = min(0.09, max(0.0, _remaining()))
-    if hold > 0:
-        await _bounded(asyncio.sleep(hold), max(0.001, _remaining()))
+    await _human_pause(rng.uniform(0.07, 0.13))
     await _operation(mouse.up(), "click_up", data)
 
 
@@ -1095,7 +1134,7 @@ async def click(page: Any, *, box: dict[str, Any] | None = None,
         x = measured["x"] + (measured["width"] / 2 if measured.get("kind") == "checkbox" else _CHECKBOX_X_OFFSET)
         y = measured["y"] + measured["height"] / 2
         # 只有 CF 验证目标允许有限多步移动；普通点击在浏览器层已直接落点。
-        await _operation(page.mouse.move(x, y, steps=cf_move_steps(page)), "move", data)
+        await _human_move(page, x, y, data=data)
         _diagnose(data, stage="moved", moved=True)
         _log(log, "Cloudflare 鼠标移动已完成；尚未执行点击")
         if for_check is not None and await _operation(for_check(), 'token_after_move', data):
