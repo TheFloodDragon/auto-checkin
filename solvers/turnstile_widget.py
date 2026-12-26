@@ -327,9 +327,9 @@ class TurnstileInjectSolver:
                 ) if data.get(key) not in (None, "")}
                 log(f"Turnstile 求解失败诊断：reason={result.reason} data={summary}")
                 log(
-                    "Turnstile widget 收尾状态："
-                    f"state={last_state.get('state')} error={last_state.get('error') or ''} "
-                    f"token_len={len(str(last_state.get('token') or ''))}"
+                    "Turnstile widget 收尾详情："
+                    f"ws={last_state.get('state')!r} we={str(last_state.get('error') or '')[:80]!r} "
+                    f"tl={len(str(last_state.get('token') or ''))}"
                 )
         except _StageTimeout as exc:
             log(f"Turnstile {exc}，停止本轮；不会继续等待到账号硬超时")
