@@ -303,8 +303,12 @@ class TurnstileInjectSolver:
             from browser import turnstile
 
             stage = '获取 Turnstile 令牌'
+            last_state: dict[str, Any] = {}
+
             async def current_token():
                 info = await _read_state(page, work_deadline, '读取当前 widget 令牌')
+                if isinstance(info, dict):
+                    last_state.update(info)
                 token = (info or {}).get('token')
                 return token.strip() if isinstance(token, str) else ''
 
@@ -315,6 +319,18 @@ class TurnstileInjectSolver:
                 log=log, token_reader=current_token, poll_interval_ms=POLL_INTERVAL_MS,
             )
             attempts = result.attempts
+            if not result.ok:
+                data = result.data if isinstance(result.data, dict) else {}
+                summary = {key: data.get(key) for key in (
+                    "status", "stage", "reason", "timeout_stage", "probe_reason",
+                    "error_type", "input_dispatched", "widget_acknowledged", "attempts",
+                ) if data.get(key) not in (None, "")}
+                log(f"Turnstile 求解失败诊断：reason={result.reason} data={summary}")
+                log(
+                    "Turnstile widget 收尾状态："
+                    f"state={last_state.get('state')} error={last_state.get('error') or ''} "
+                    f"token_len={len(str(last_state.get('token') or ''))}"
+                )
         except _StageTimeout as exc:
             log(f"Turnstile {exc}，停止本轮；不会继续等待到账号硬超时")
             result = SolveResult.failure("timeout", f"Turnstile {exc}，已停止本轮验证。",
