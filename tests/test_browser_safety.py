@@ -733,6 +733,7 @@ def test_browser_default_and_explicit_camoufox_are_unchanged(camoufox_launch_cas
     assert case.attempts[0][0] == {
         "headless": True, "humanize": False, "geoip": False, "locale": "en-US",
         "timeout": 30000, "os": "macos", "config": {"forceScopeAccess": True}, "addons": [],
+        "disable_coop": True,
     }
     case.context.add_init_script.assert_awaited_once()
 

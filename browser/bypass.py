@@ -577,6 +577,9 @@ async def launch_camoufox(
         # forceScopeAccess：playwright-captcha 需要访问页面 JS 作用域
         "config": {"forceScopeAccess": True},
         "addons": kwargs.pop("addons", []),
+        # Camoufox 文档：关闭 Cross-Origin-Opener-Policy 才能点击跨源 iframe 里的
+        # Turnstile checkbox；不关闭时点击可能被隔离策略吞掉/控件复位。
+        "disable_coop": True,
     }
 
     proxy_dict = _normalize_proxy(proxy)
