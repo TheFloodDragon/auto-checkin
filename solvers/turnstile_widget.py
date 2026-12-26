@@ -331,6 +331,28 @@ class TurnstileInjectSolver:
                     f"ws={last_state.get('state')!r} we={str(last_state.get('error') or '')[:80]!r} "
                     f"tl={len(str(last_state.get('token') or ''))}"
                 )
+                if type(getattr(page, "mouse", None)).__module__.startswith("playwright."):
+                    try:
+                        frames = [
+                            frame for frame in (getattr(page, "frames", ()) or ())
+                            if "challenges.cloudflare.com" in str(getattr(frame, "url", "") or "")
+                        ]
+                        details = []
+                        for frame in frames[:3]:
+                            info = await asyncio.wait_for(frame.evaluate(
+                                "() => ({"
+                                " text: String(document.body && document.body.innerText || '').replace(/\\s+/g,' ').slice(0,240),"
+                                " inputs: Array.from(document.querySelectorAll('input')).slice(0,6).map(i => ({"
+                                "   type: i.type, checked: !!i.checked, disabled: !!i.disabled,"
+                                "   aria: i.getAttribute('aria-checked')})),"
+                                " buttons: Array.from(document.querySelectorAll('button')).slice(0,6).map(b => ({"
+                                "   text: String(b.innerText || '').slice(0,60), disabled: !!b.disabled}))"
+                                "})"
+                            ), timeout=2.0)
+                            details.append({"url": str(getattr(frame, "url", ""))[-100:], "info": info})
+                        log(f"Turnstile iframe 诊断：{details}")
+                    except Exception as exc:
+                        log(f"Turnstile iframe 诊断失败：{type(exc).__name__}")
         except _StageTimeout as exc:
             log(f"Turnstile {exc}，停止本轮；不会继续等待到账号硬超时")
             result = SolveResult.failure("timeout", f"Turnstile {exc}，已停止本轮验证。",
