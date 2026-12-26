@@ -293,9 +293,10 @@ class TurnstileInjectSolver:
             page = await _within(lambda: lease.new_page(guard_origin=""), work_deadline, stage, page_limit)
             net_issues: list[str] = []
             console_issues: list[str] = []
+            pending_reads: list[Any] = []
             if callable(getattr(page, "on", None)):
                 def _request_failed(request: Any) -> None:
-                    if len(net_issues) >= 12:
+                    if len(net_issues) >= 40:
                         return
                     try:
                         url = urlsplit(str(getattr(request, "url", "") or ""))
@@ -305,35 +306,59 @@ class TurnstileInjectSolver:
                     except Exception:
                         pass
 
-                def _response_bad(response: Any) -> None:
-                    if len(net_issues) >= 12:
+                def _response_all(response: Any) -> None:
+                    if len(net_issues) >= 40:
                         return
                     try:
-                        status = int(getattr(response, "status", 0) or 0)
-                        url = urlsplit(str(getattr(response, "url", "") or ""))
+                        raw_url = str(getattr(response, "url", "") or "")
+                        url = urlsplit(raw_url)
                         host = str(getattr(url, "hostname", "") or "")[:80]
-                        if status >= 400 and ("cloudflare" in host.lower() or "challenge" in host.lower()):
-                            net_issues.append(f"HTTP {status} {host}{str(getattr(url, 'path', '') or '')[:100]}")
+                        if "cloudflare" not in host.lower() and "challenge" not in host.lower():
+                            return
+                        status = int(getattr(response, "status", 0) or 0)
+                        method = str(getattr(getattr(response, "request", None), "method", "") or "")
+                        path = str(getattr(url, "path", "") or "")[:120]
+                        entry = f"{status} {method} {host}{path}"
+                        if entry not in net_issues:
+                            net_issues.append(entry)
+                        headers = getattr(response, "headers", None)
+                        ctype = str(headers.get("content-type", "") if isinstance(headers, dict) else "").lower()
+                        if "json" not in ctype and "text" not in ctype:
+                            return
+
+                        async def _read(resp: Any = response, tag: str = entry) -> None:
+                            try:
+                                body = await asyncio.wait_for(resp.text(), timeout=3.0)
+                            except Exception:
+                                return
+                            preview = " ".join(str(body or "").split())[:260]
+                            if preview and len(net_issues) < 60:
+                                net_issues.append(f"BODY [{tag}] {preview}")
+
+                        pending_reads.append(asyncio.ensure_future(_read()))
                     except Exception:
                         pass
 
-                def _console_bad(message: Any) -> None:
-                    if len(console_issues) >= 12:
+                def _console_any(message: Any) -> None:
+                    if len(console_issues) >= 24:
                         return
                     try:
                         level = str(getattr(message, "type", "") or "log").lower()
-                        if level not in {"error", "warning"}:
+                        text = str(getattr(message, "text", "") or "").replace("\n", " ")[:200]
+                        if not text:
                             return
-                        text = str(getattr(message, "text", "") or "").replace("\n", " ")[:160]
-                        if text:
-                            console_issues.append(f"{level}: {text}")
+                        loc = getattr(message, "location", None)
+                        url = str(loc.get("url", "") if isinstance(loc, dict) else "") or ""
+                        if level not in {"error", "warning"} and "cloudflare" not in url.lower():
+                            return
+                        console_issues.append(f"{level}: {text}")
                     except Exception:
                         pass
 
                 try:
                     page.on("requestfailed", _request_failed)
-                    page.on("response", _response_bad)
-                    page.on("console", _console_bad)
+                    page.on("response", _response_all)
+                    page.on("console", _console_any)
                 except Exception:
                     pass
             page_seconds = time.monotonic() - page_started
@@ -376,6 +401,11 @@ class TurnstileInjectSolver:
                     f"ws={last_state.get('state')!r} we={str(last_state.get('error') or '')[:80]!r} "
                     f"tl={len(str(last_state.get('token') or ''))}"
                 )
+                if pending_reads:
+                    try:
+                        await asyncio.wait(pending_reads, timeout=2.0)
+                    except Exception:
+                        pass
                 log(f"Turnstile 网络诊断：{net_issues} 控制台诊断：{console_issues}")
                 if type(getattr(page, "mouse", None)).__module__.startswith("playwright."):
                     try:
