@@ -409,6 +409,28 @@ class TurnstileInjectSolver:
                 log(f"Turnstile 网络诊断：{net_issues} 控制台诊断：{console_issues}")
                 if type(getattr(page, "mouse", None)).__module__.startswith("playwright."):
                     try:
+                        env = await asyncio.wait_for(page.evaluate(
+                            "() => ({"
+                            " ua: String(navigator.userAgent || '').slice(0, 120),"
+                            " platform: navigator.platform,"
+                            " langs: Array.from(navigator.languages || []).slice(0, 4),"
+                            " tz: String((Intl.DateTimeFormat().resolvedOptions() || {}).timeZone || ''),"
+                            " wd: navigator.webdriver,"
+                            " hc: navigator.hardwareConcurrency,"
+                            " scr: [screen.width, screen.height, screen.colorDepth],"
+                            " gl: (() => { try {"
+                            "   const c = document.createElement('canvas');"
+                            "   const g = c.getContext('webgl') || c.getContext('experimental-webgl');"
+                            "   if (!g) return 'no-webgl';"
+                            "   const e = g.getExtension('WEBGL_debug_renderer_info');"
+                            "   return e ? String(g.getParameter(e.UNMASKED_RENDERER_WEBGL)).slice(0, 80) : 'no-ext';"
+                            " } catch (err) { return 'err:' + (err && err.name); } })()"
+                            "})"
+                        ), timeout=2.0)
+                        log(f"Turnstile 页面环境诊断：{env}")
+                    except Exception as exc:
+                        log(f"Turnstile 页面环境诊断失败：{type(exc).__name__}")
+                    try:
                         frames = [
                             frame for frame in (getattr(page, "frames", ()) or ())
                             if "challenges.cloudflare.com" in str(getattr(frame, "url", "") or "")
@@ -422,7 +444,12 @@ class TurnstileInjectSolver:
                                 "   type: i.type, checked: !!i.checked, disabled: !!i.disabled,"
                                 "   aria: i.getAttribute('aria-checked')})),"
                                 " buttons: Array.from(document.querySelectorAll('button')).slice(0,6).map(b => ({"
-                                "   text: String(b.innerText || '').slice(0,60), disabled: !!b.disabled}))"
+                                "   text: String(b.innerText || '').slice(0,60), disabled: !!b.disabled})),"
+                                " html_len: (document.documentElement && document.documentElement.outerHTML || '').length,"
+                                " hint: (() => {"
+                                "   const h = (document.documentElement && document.documentElement.outerHTML) || '';"
+                                "   const m = h.match(/.{0,60}(error|fail|retry|blocked|denied).{0,60}/i);"
+                                "   return m ? String(m[0]).slice(0, 180) : ''; })()"
                                 "})"
                             ), timeout=2.0)
                             details.append({"url": str(getattr(frame, "url", ""))[-100:], "info": info})
