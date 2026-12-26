@@ -580,6 +580,10 @@ async def launch_camoufox(
         # Camoufox 文档：关闭 Cross-Origin-Opener-Policy 才能点击跨源 iframe 里的
         # Turnstile checkbox；不关闭时点击可能被隔离策略吞掉/控件复位。
         "disable_coop": True,
+        # 实验：Turnstile 挑战页会在 iframe 里发起 WebRTC（控制台可见 ICE failed）。
+        # geoip 的 WebRTC 伪造会把 host candidate 填成数据中心出口 IP，与真人浏览器的内网
+        # IP 不一样；直接禁用 WebRTC，避免这条被当成代理信号。
+        "block_webrtc": True,
     }
 
     proxy_dict = _normalize_proxy(proxy)

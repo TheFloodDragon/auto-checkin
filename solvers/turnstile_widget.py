@@ -351,18 +351,21 @@ class TurnstileInjectSolver:
                         pass
 
                 def _console_any(message: Any) -> None:
-                    if len(console_issues) >= 24:
+                    if len(console_issues) >= 40:
                         return
                     try:
                         level = str(getattr(message, "type", "") or "log").lower()
-                        text = str(getattr(message, "text", "") or "").replace("\n", " ")[:200]
+                        text = str(getattr(message, "text", "") or "").replace("\n", " ")[:260]
                         if not text:
                             return
                         loc = getattr(message, "location", None)
                         url = str(loc.get("url", "") if isinstance(loc, dict) else "") or ""
                         if level not in {"error", "warning"} and "cloudflare" not in url.lower():
                             return
-                        console_issues.append(f"{level}: {text}")
+                        entry = f"{level}: {text}" + (f" @{url[-70:]}" if url else "")
+                        if entry in console_issues:
+                            return
+                        console_issues.append(entry)
                     except Exception:
                         pass
 
