@@ -93,6 +93,54 @@ def _patch_camoufox_fingerprint_compatibility() -> None:
     _CAMOUFOX_COMPATIBILITY_PATCHED = True
 
 
+_CAMOUFOX_WINDOW_FIT_PATCHED = False
+
+
+def _patch_camoufox_window_fit() -> None:
+    """把 Camoufox 指纹里比屏幕还大的窗口夹回屏幕内。
+
+    BrowserForge 的 Screen 约束只检查 screen.width/height，不约束 outerWidth/outerHeight：
+    生成的窗口尺寸（如 1728x1084）可以超过屏幕（960x540）。真实窗口不可能超出屏幕，
+    这种失配是明显的自动化信号。
+    """
+    global _CAMOUFOX_WINDOW_FIT_PATCHED
+    if _CAMOUFOX_WINDOW_FIT_PATCHED or not CAMOUFOX_AVAILABLE:
+        return
+    try:
+        from camoufox import fingerprints as camoufox_fingerprints
+        from camoufox import utils as camoufox_utils
+
+        def fit_window_to_screen(fingerprint: Any) -> Any:
+            try:
+                sc = fingerprint.screen
+                width = int(getattr(sc, "width", 0) or 0)
+                height = int(getattr(sc, "height", 0) or 0)
+                if width > 0 and int(getattr(sc, "outerWidth", 0) or 0) > width:
+                    sc.outerWidth = width
+                    sc.innerWidth = min(int(getattr(sc, "innerWidth", width) or width), width)
+                    sc.clientWidth = min(int(getattr(sc, "clientWidth", sc.innerWidth) or 0), sc.innerWidth)
+                    sc.screenX = 0
+                if height > 0 and int(getattr(sc, "outerHeight", 0) or 0) > height:
+                    sc.outerHeight = height
+                    sc.innerHeight = min(int(getattr(sc, "innerHeight", height) or height), height)
+                    sc.clientHeight = min(int(getattr(sc, "clientHeight", sc.innerHeight) or 0), sc.innerHeight)
+                    sc.screenY = 0
+            except Exception:
+                pass
+            return fingerprint
+
+        original = camoufox_fingerprints.generate_fingerprint
+
+        def generate_fingerprint(*args: Any, **kwargs: Any) -> Any:
+            return fit_window_to_screen(original(*args, **kwargs))
+
+        camoufox_fingerprints.generate_fingerprint = generate_fingerprint
+        camoufox_utils.generate_fingerprint = generate_fingerprint
+    except Exception:
+        return
+    _CAMOUFOX_WINDOW_FIT_PATCHED = True
+
+
 def _check_camoufox() -> None:
     """检查 Camoufox 是否已安装，未安装则抛出友好错误提示。"""
     if not CAMOUFOX_AVAILABLE:
@@ -565,6 +613,7 @@ async def launch_camoufox(
         raise ValueError("CHECKIN_BROWSER 仅支持 camoufox、edge 或 msedge")
     _check_camoufox()
     _patch_camoufox_fingerprint_compatibility()
+    _patch_camoufox_window_fit()
 
     launch_options: dict[str, Any] = {
         "headless": headless,
