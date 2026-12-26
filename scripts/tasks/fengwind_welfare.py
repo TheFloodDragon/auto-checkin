@@ -42,6 +42,9 @@ HISTORY_PATH = "/checkin/history?limit=14"
 ME_PATH = "/me"
 LOGIN_URL_PATH = "/auth/login-url"
 EXCHANGE_PATH = "/auth/sso/exchange"
+PUBLIC_SITE_PATH = "/public/site"
+TURNSTILE_HEADER = "X-Turnstile-Token"
+TURNSTILE_ACTION = "welfare.checkin"
 # 运行器统一缓存键；Fengwind 页面仍要求 welfare_token，仅在页面边界转换。
 MANIFEST = TemplateManifest(
     id="fengwind_welfare",
@@ -289,7 +292,8 @@ def _is_transport_failure(exc: TaskError) -> bool:
     return isinstance(exc, TransientError) and not exc.status
 
 
-def _request(ctx: Any, method: str, path: str, body: dict[str, Any] | None = None, *, token: str = "") -> Any:
+def _request(ctx: Any, method: str, path: str, body: dict[str, Any] | None = None, *,
+             token: str = "", turnstile_token: str = "") -> Any:
     """调用福利站原生 ``/api``。
 
     ``token`` 非空时覆盖 ctx 已注入的认证——浏览器路径拿到的是页面里的
@@ -302,6 +306,8 @@ def _request(ctx: Any, method: str, path: str, body: dict[str, Any] | None = Non
     elif not ctx.http.headers.get("Authorization"):
         raise TaskError(f"{SITE_LABEL}缺少 welfare_token", status=401, reason="need_login",
                         payload={"reason": "WELFARE_TOKEN_MISSING"})
+    if turnstile_token:
+        headers[TURNSTILE_HEADER] = turnstile_token
     payload = ctx.http.request(
         method,
         f"{API_PREFIX}{path}",
@@ -356,7 +362,18 @@ def _is_already_error(exc: TaskError) -> bool:
     return any(marker in text for marker in ("already", "已签到", "今日已", "checked_in_today"))
 
 
-def http_checkin(ctx: Any, *, token: str = "") -> Outcome:
+def _is_turnstile_required_error(exc: TaskError) -> bool:
+    payload = exc.payload if isinstance(exc.payload, dict) else {}
+    text = " ".join(
+        str(value or "")
+        for value in (exc.message, payload.get("message"), payload.get("message_key"), payload.get("reason"))
+    ).casefold()
+    return "turnstile" in text and any(
+        marker in text for marker in ("required", "verification", "token", "验证", "校验", "为空", "empty")
+    )
+
+
+def http_checkin(ctx: Any, *, token: str = "", turnstile_token: str = "") -> Outcome:
     """执行福利站每日签到并返回可展示的结论。
 
     ``token`` 由浏览器路径传入（页面里的 welfare_token）；纯 HTTP 路径留空，用登录
@@ -387,7 +404,7 @@ def http_checkin(ctx: Any, *, token: str = "") -> Outcome:
 
     ctx.log("今日尚未签到，调用 Fengwind 福利站签到接口")
     try:
-        action_raw = _request(ctx, "POST", CHECKIN_PATH, {}, token=token)
+        action_raw = _request(ctx, "POST", CHECKIN_PATH, {}, token=token, turnstile_token=turnstile_token)
     except TaskError as exc:
         # POST 发生网络/服务端不确定错误时，先读状态确认服务端是否已经记账。
         after_raw = _optional_request(ctx, "GET", STATUS_PATH, token=token)
@@ -396,6 +413,11 @@ def http_checkin(ctx: Any, *, token: str = "") -> Outcome:
             outcome = _already_outcome(after or before, level, history_raw)
             ctx.log(outcome.message)
             return outcome
+        if _is_turnstile_required_error(exc):
+            raise VerificationRequired(
+                "Fengwind 福利站签到需要 Turnstile 验证",
+                data={"source": "welfare_checkin", "turnstile_required": True},
+            ) from exc
         raise
 
     action = _as_dict(unwrap_data(action_raw))
@@ -427,6 +449,131 @@ def http_checkin(ctx: Any, *, token: str = "") -> Outcome:
     message = _message(already=False, today=today, fallback=action)
     ctx.log(message)
     return success(message, data=detail).with_display(_display(today, awarded=amount))
+
+
+def _turnstile_settings(ctx: Any, *, token: str = "") -> dict[str, str]:
+    data = _as_dict(unwrap_data(_optional_request(ctx, "GET", PUBLIC_SITE_PATH, token=token)))
+    enabled = data.get("turnstile_enabled") is True
+    sitekey = str(data.get("turnstile_site_key") or "").strip()
+    script_url = str(data.get("turnstile_script_url") or "").strip()
+    if not (enabled and sitekey and script_url):
+        raise VerificationRequired(
+            "Fengwind 福利站签到需要 Turnstile，但站点未返回可用的验证配置",
+            data={"source": "welfare_checkin", "turnstile_required": True},
+        )
+    return {"sitekey": sitekey, "script_url": script_url}
+
+
+def _turnstile_cdata(ctx: Any, *, token: str = "") -> str:
+    me = _as_dict(unwrap_data(_optional_request(ctx, "GET", ME_PATH, token=token)))
+    value = me.get("sub2api_user_id")
+    return str(value) if value not in (None, "") else ""
+
+
+_TURNSTILE_RENDER_JS = r"""async ({sitekey, scriptUrl}) => {
+  const expected = new URL(scriptUrl, location.href).href;
+  const existing = document.querySelector('script[data-welfare-turnstile]');
+  if (!(window.turnstile && existing && existing.src === expected)) {
+    if (existing) {
+      existing.remove();
+      try { delete window.turnstile; } catch (_) { window.turnstile = undefined; }
+    }
+    await new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.dataset.welfareTurnstile = 'true';
+      s.async = true;
+      s.defer = true;
+      s.src = scriptUrl;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error('script load failed'));
+      document.head.appendChild(s);
+    });
+  }
+  if (!window.turnstile || !window.turnstile.render) throw new Error('turnstile unavailable');
+  document.querySelectorAll('[data-ck-fw]').forEach((el) => el.remove());
+  const pad = document.createElement('div');
+  pad.setAttribute('data-ck-fw', 'pad');
+  pad.style.cssText = 'position:fixed;right:8px;bottom:8px;width:48px;height:48px;z-index:2147483647;background:rgba(0,0,0,0.01)';
+  document.body.appendChild(pad);
+  const host = document.createElement('div');
+  host.setAttribute('data-ck-fw', 'host');
+  host.style.cssText = 'position:fixed;left:24px;top:24px;width:340px;min-height:80px;z-index:2147483646;background:#fff';
+  document.body.appendChild(host);
+  const id = window.turnstile.render(host, {sitekey: sitekey, execution: 'execute'});
+  if (id === undefined || id === null) throw new Error('render failed');
+  window.__ckFwWidget = id;
+  return String(id);
+}"""
+
+_TURNSTILE_EXECUTE_JS = r"""async ({action, cdata}) => {
+  const id = window.__ckFwWidget;
+  if (!window.turnstile || id === undefined || id === null) throw new Error('widget missing');
+  const token = await window.turnstile.execute(id, {action: action, cdata: cdata});
+  if (token) return String(token);
+  return String(window.turnstile.getResponse ? (window.turnstile.getResponse(id) || '') : '');
+}"""
+
+
+async def _turnstile_token_from_page(page: Any, settings: dict[str, str], *, cdata: str, timeout: float = 90.0) -> str:
+    await page.evaluate(_TURNSTILE_RENDER_JS, {"sitekey": settings["sitekey"], "scriptUrl": settings["script_url"]})
+    await page.wait_for_timeout(500)
+    try:
+        await page.mouse.move(240, 260)
+        await page.mouse.move(640, 360, steps=8)
+    except Exception:
+        pass
+    try:
+        box = await page.locator('[data-ck-fw="pad"]').first.bounding_box()
+        if box:
+            x = box["x"] + box["width"] / 2
+            y = box["y"] + box["height"] / 2
+            await page.mouse.move(x, y, steps=6)
+            await page.mouse.click(x, y)
+    except Exception:
+        pass
+    token = await asyncio.wait_for(
+        page.evaluate(_TURNSTILE_EXECUTE_JS, {"action": TURNSTILE_ACTION, "cdata": cdata}),
+        timeout=timeout,
+    )
+    return str(token or "")
+
+
+async def _turnstile_checkin(ctx: Any, *, token: str = "", page: Any = None) -> Outcome:
+    settings = _turnstile_settings(ctx, token=token)
+    cdata = _turnstile_cdata(ctx, token=token)
+    origin = _origin_of(ctx.account.base_url)
+    try:
+        if page is None:
+            async with ctx.browser.lease(reason="turnstile") as lease:
+                page = await lease.new_page(guard_origin="")
+                await lease.goto("/", page=page, wait_until="domcontentloaded", timeout=60000)
+                token_value = await _turnstile_token_from_page(page, settings, cdata=cdata)
+        else:
+            current = urlsplit(str(getattr(page, "url", "") or ""))
+            if current.netloc != urlsplit(origin).netloc or (current.path or "/") != "/":
+                await page.goto(origin + "/", wait_until="domcontentloaded", timeout=60000)
+            token_value = await _turnstile_token_from_page(page, settings, cdata=cdata)
+    except VerificationRequired:
+        raise
+    except Exception as exc:
+        raise VerificationRequired(
+            "Fengwind 福利站 Turnstile 验证未完成",
+            data={"source": "welfare_checkin", "turnstile_required": True, "error_type": type(exc).__name__},
+        ) from exc
+    if not token_value:
+        raise VerificationRequired(
+            "Fengwind 福利站 Turnstile 未签发令牌",
+            data={"source": "welfare_checkin", "turnstile_required": True},
+        )
+    try:
+        return http_checkin(ctx, token=token, turnstile_token=token_value)
+    except TaskError as exc:
+        if _is_turnstile_required_error(exc):
+            raise VerificationRequired(
+                "Fengwind 福利站签到 Turnstile 令牌未通过验证",
+                data={"source": "welfare_checkin", "turnstile_required": True},
+            ) from exc
+        raise
 
 
 async def _page_token(page: Any) -> str:
@@ -870,6 +1017,9 @@ async def run(ctx: Any) -> Outcome:
             return http_checkin(ctx)
         except NotApplicable:
             raise
+        except VerificationRequired:
+            ctx.log("Fengwind 福利站签到需要 Turnstile 验证，使用浏览器获取令牌")
+            return await _turnstile_checkin(ctx)
         except TaskError as exc:
             # 401/403 = token 失效；连接层失败（SSL EOF/重置）= 纯 HTTP 被防护拦下。
             # 两者都改走浏览器双层 SSO（浏览器用真实指纹能连上）；其它错误终局抛出。
@@ -924,6 +1074,9 @@ async def _browser_checkin(ctx: Any, lease: Any, page: Any) -> Outcome:
     ctx.log("Fengwind 福利站登录态验证成功，执行签到 API")
     try:
         result = http_checkin(ctx, token=token)
+    except VerificationRequired:
+        ctx.log("Fengwind 福利站签到需要 Turnstile 验证，使用当前浏览器获取令牌")
+        result = await _turnstile_checkin(ctx, token=token, page=page)
     except TaskError as exc:
         status = int(exc.status or 0)
         data = {"auth_verified": True, "response_status": status, "target_url": origin}
