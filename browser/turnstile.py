@@ -1133,6 +1133,10 @@ async def click(page: Any, *, box: dict[str, Any] | None = None,
             return False
         x = measured["x"] + (measured["width"] / 2 if measured.get("kind") == "checkbox" else _CHECKBOX_X_OFFSET)
         y = measured["y"] + measured["height"] / 2
+        # 人类不会在 checkbox 一出现就立刻点：先有一段短暂停顿（看题/定位/犹豫）。
+        # 只在预算充裕时生效，避免消耗测试或余量不足场景的预算。
+        if _remaining() > 30:
+            await _human_pause(random.uniform(0.6, 1.8))
         # 只有 CF 验证目标允许有限多步移动；普通点击在浏览器层已直接落点。
         await _human_move(page, x, y, data=data)
         _diagnose(data, stage="moved", moved=True)
