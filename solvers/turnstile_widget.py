@@ -316,11 +316,22 @@ class TurnstileInjectSolver:
                         if "cloudflare" not in host.lower() and "challenge" not in host.lower():
                             return
                         status = int(getattr(response, "status", 0) or 0)
-                        method = str(getattr(getattr(response, "request", None), "method", "") or "")
+                        req = getattr(response, "request", None)
+                        method = str(getattr(req, "method", "") or "")
                         path = str(getattr(url, "path", "") or "")[:120]
+                        if getattr(url, "query", ""):
+                            path = f"{path}?{str(url.query)[:160]}"
                         entry = f"{status} {method} {host}{path}"
                         if entry not in net_issues:
                             net_issues.append(entry)
+                        try:
+                            post = getattr(req, "post_data", None)
+                            if post:
+                                preview = " ".join(str(post).split())[:240]
+                                if preview and len(net_issues) < 60:
+                                    net_issues.append(f"POSTDATA [{entry}] {preview}")
+                        except Exception:
+                            pass
                         headers = getattr(response, "headers", None)
                         ctype = str(headers.get("content-type", "") if isinstance(headers, dict) else "").lower()
                         if "json" not in ctype and "text" not in ctype:
